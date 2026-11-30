@@ -25,6 +25,7 @@
     "wails:package": "cd src-wails && wails3 package",
     "wails:dmg": "cd src-wails && wails3 task darwin:package:dmg",
     "wails:update-asset": "cd src-wails && wails3 task darwin:package:updater",
+    "prepare": "git config core.hooksPath .githooks 2>/dev/null || true",
     "release:notes": "node ./scripts/release-notes.mjs"
   },
   "dependencies": {

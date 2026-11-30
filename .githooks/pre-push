@@ -1,0 +1,20 @@
+#!/usr/bin/env sh
+set -eu
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+SCRIPT="${REPO_ROOT}/scripts/release-notes.mjs"
+
+if [ ! -f "$SCRIPT" ]; then
+  exit 0
+fi
+
+PATH="${PATH}:/opt/homebrew/bin:/usr/local/bin:${HOME}/.bun/bin"
+
+if command -v node >/dev/null 2>&1; then
+  exec node "$SCRIPT" check-pre-push
+elif command -v bun >/dev/null 2>&1; then
+  exec bun "$SCRIPT" check-pre-push
+else
+  echo "[release-notes] node または bun が見つからないため pre-push 検証を実行できません。" >&2
+  exit 1
+fi
