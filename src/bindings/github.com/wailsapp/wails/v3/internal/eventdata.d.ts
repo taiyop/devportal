@@ -18,6 +18,7 @@ declare module "@wailsio/runtime" {
             "categories-changed": main$0.CategoriesChangedEvent;
             "control-api-status": main$0.ControlAPIStatus;
             "gateway-status": main$0.GatewayStatus;
+            "launcher-shortcuts-status": main$0.LauncherShortcutsStatus;
         }
     }
 }

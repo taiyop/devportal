@@ -143,13 +143,26 @@ type CategoryEntry struct {
 	Color string `json:"color" yaml:"color,omitempty"`
 }
 
+type LauncherShortcutsConfig struct {
+	Enabled bool `json:"enabled" yaml:"enabled,omitempty"`
+}
+
+type LauncherShortcutsStatus struct {
+	Supported bool   `json:"supported"`
+	Enabled   bool   `json:"enabled"`
+	Dir       string `json:"dir"`
+	Count     int    `json:"count"`
+	Error     string `json:"error"`
+}
+
 type ConfigFile struct {
-	GatewayPort    *uint16         `json:"gatewayPort" yaml:"gatewayPort,omitempty"`
-	ControlAPIPort *uint16         `json:"controlApiPort" yaml:"controlApiPort,omitempty"`
-	UpdateChannel  UpdateChannel   `json:"updateChannel" yaml:"updateChannel,omitempty"`
-	Tailnet        TailnetConfig   `json:"-" yaml:"tailnet,omitempty"`
-	Categories     []CategoryEntry `json:"categories" yaml:"categories,omitempty"`
-	Apps           []AppEntry      `json:"apps" yaml:"apps"`
+	GatewayPort       *uint16                 `json:"gatewayPort" yaml:"gatewayPort,omitempty"`
+	ControlAPIPort    *uint16                 `json:"controlApiPort" yaml:"controlApiPort,omitempty"`
+	UpdateChannel     UpdateChannel           `json:"updateChannel" yaml:"updateChannel,omitempty"`
+	Tailnet           TailnetConfig           `json:"-" yaml:"tailnet,omitempty"`
+	LauncherShortcuts LauncherShortcutsConfig `json:"-" yaml:"launcherShortcuts,omitempty"`
+	Categories        []CategoryEntry         `json:"categories" yaml:"categories,omitempty"`
+	Apps              []AppEntry              `json:"apps" yaml:"apps"`
 }
 
 type AppsChangedEvent struct {

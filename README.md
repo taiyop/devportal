@@ -49,6 +49,8 @@ flowchart TD
   - 空いているポートを自動採番し、環境変数（`PORT` や `API_PORT`）経由でプロセスへ自動注入。
 - 🎨 **GUI 管理 & YAML 保存**
   - アプリの登録・編集・ログ閲覧・ファビコン表示をすべて直感的な GUI で行え、設定はシンプルな YAML に保存されます。
+- 🔍 **ランチャー連携（Alfred / Spotlight / Raycast）**
+  - 登録中のアプリを `~/Applications/DevPortal Apps/` にファビコン付き `.app` ショートカットとして自動同期。ランチャーから直接開け、DevPortal 未起動時は自動でバックグラウンド起動します。
 - 🤖 **ローカル管理 API（AI エージェント連携）**
   - `127.0.0.1` 限定の Bearer 認証付き REST API を内蔵。AI エージェントやスクリプトからアプリの登録・編集・起動・停止・ログ取得・Gateway 制御を GUI とリアルタイム同期しながら実行できます。
 - ⬆️ **アプリ内アップデート**
@@ -77,7 +79,15 @@ http://<アプリ名>.devportal.localhost
 - コマンド例: `vite --port {port} --host 127.0.0.1`
 - 環境変数例: `API_URL=http://127.0.0.1:{backendPort:api}`
 
-### 3. Tailscale で別端末から使う
+### 3. Alfred / Spotlight などのランチャーから起動する
+
+DevPortal の **設定 → ランチャー連携** で **「Alfred / Spotlight から起動する」** を有効にすると、登録中の全アプリが `~/Applications/DevPortal Apps/` にファビコン付きの軽量 `.app` ショートカットとして自動同期されます。
+
+- Alfred・Spotlight・Raycast など標準の macOS ランチャーからアプリ名で検索してそのまま起動できます。
+- 選択すると、DevPortal 未起動時はバックグラウンドで DevPortal とリバースプロキシを立ち上げ、デフォルトブラウザで対象アプリを開きます。
+- アプリの追加・名前変更・削除やファビコン取得に合わせて自動更新され、機能をオフにすると DevPortal が生成したショートカットのみ安全に削除されます。
+
+### 4. Tailscale で別端末から使う
 
 1. Tailscale 管理コンソールで [MagicDNS と HTTPS 証明書](https://tailscale.com/docs/how-to/set-up-https-certificates) を有効にし、Access Controls（JSON エディタ）の `tagOwners` に DevPortal 用のタグ（初期値 `tag:devportal`）を定義します。
    ```json
@@ -215,6 +225,7 @@ DevPortal 起動中、`127.0.0.1:17341`（設定画面または `apps.yml` の `
 | `GET` / `PUT` / `PATCH` / `DELETE` | `/api/v1/apps/{id}` | アプリ取得 / 置換登録 / 部分更新 / 削除（`?force=true` で停止後削除） |
 | `PUT` | `/api/v1/apps/order` | アプリ並び替え（`{"ids": [...]}`） |
 | `POST` | `/api/v1/apps/{id}/start` | アプリ起動（任意ボディ `{"pinned": false}` で Idle Stop 有効のまま起動可） |
+| `POST` | `/api/v1/apps/{id}/open` | リバースプロキシ起動・URL 解決を行い、開く URL を返す |
 | `POST` | `/api/v1/apps/{id}/stop` | アプリ停止 |
 | `POST` | `/api/v1/apps/{id}/restart` | アプリ再起動 |
 | `PUT` | `/api/v1/apps/{id}/pinned` | Keep alive 切替（`{"pinned": true\|false}`） |

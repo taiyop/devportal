@@ -22,6 +22,7 @@ export type {
     ControlAPIStatus,
     EnvVar,
     GatewayStatus,
+    LauncherShortcutsStatus,
     LogEvent,
     TailnetAppSettings,
     TailnetDevice,

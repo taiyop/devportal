@@ -9,6 +9,7 @@ import type {
   CategoryEntry as BoundCategoryEntry,
   ControlAPIStatus as BoundControlAPIStatus,
   GatewayStatus as BoundGatewayStatus,
+  LauncherShortcutsStatus as BoundLauncherShortcutsStatus,
   LogEvent as BoundLogEvent,
 } from "./bindings/github.com/taiyop/devportal";
 
@@ -318,6 +319,70 @@ function asGatewayStatus(status: BoundGatewayStatus | GatewayStatus): GatewaySta
     running: Boolean(status.running),
     error: status.error ?? "",
     note: status.note ?? "",
+  };
+}
+
+export interface LauncherShortcutsStatus {
+  supported: boolean;
+  enabled: boolean;
+  dir: string;
+  count: number;
+  error: string;
+}
+
+export const idleLauncherShortcuts = (): LauncherShortcutsStatus => ({
+  supported: true,
+  enabled: false,
+  dir: "",
+  count: 0,
+  error: "",
+});
+
+export async function getLauncherShortcutsStatus(): Promise<LauncherShortcutsStatus> {
+  return asLauncherShortcutsStatus(
+    await PortalService.GetLauncherShortcutsStatus(),
+  );
+}
+
+export async function setLauncherShortcutsEnabled(
+  enabled: boolean,
+): Promise<LauncherShortcutsStatus> {
+  return asLauncherShortcutsStatus(
+    await PortalService.SetLauncherShortcutsEnabled(enabled),
+  );
+}
+
+export async function syncLauncherShortcuts(): Promise<LauncherShortcutsStatus> {
+  return asLauncherShortcutsStatus(await PortalService.SyncLauncherShortcuts());
+}
+
+export async function openLauncherShortcutsDir(): Promise<void> {
+  await PortalService.OpenLauncherShortcutsDir();
+}
+
+export function onLauncherShortcutsStatus(
+  handler: (status: LauncherShortcutsStatus) => void,
+): () => void {
+  try {
+    return Events.On(
+      "launcher-shortcuts-status",
+      (event: { data: BoundLauncherShortcutsStatus }) =>
+        handler(asLauncherShortcutsStatus(event.data)),
+    );
+  } catch {
+    return () => {};
+  }
+}
+
+function asLauncherShortcutsStatus(
+  status: BoundLauncherShortcutsStatus | LauncherShortcutsStatus,
+): LauncherShortcutsStatus {
+  return {
+    supported: Boolean(status.supported),
+    enabled: Boolean(status.enabled),
+    dir: status.dir ?? "",
+    count: Number(status.count) || 0,
+    error: status.error ?? "",
   };
 }
 

@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import type { ControlAPIStatus, UpdateChannel } from "@/api";
+import { LauncherShortcutsPanel } from "@/components/launcher-shortcuts-settings";
 import { StatusLed } from "@/components/status-badge";
 import { TailnetSettingsPanel } from "@/components/tailnet-settings";
 import { Badge } from "@/components/ui/badge";
@@ -157,7 +158,7 @@ export function SettingsDialog({
             設定
           </DialogTitle>
           <DialogDescription className="text-[12px]">
-            リバースプロキシ、Tailscale、ローカル API、アップデートを設定できます。
+            リバースプロキシ、ランチャー連携、Tailscale、ローカル API、アップデートを設定できます。
           </DialogDescription>
         </DialogHeader>
 
@@ -202,6 +203,10 @@ export function SettingsDialog({
               </FieldGroup>
             </form>
           </section>
+
+          {open ? (
+            <LauncherShortcutsPanel appCount={apps.length} preview={preview} />
+          ) : null}
 
           {open ? <TailnetSettingsPanel apps={apps} preview={preview} /> : null}
 

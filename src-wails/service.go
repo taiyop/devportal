@@ -38,6 +38,9 @@ func NewPortalService(app *application.App, portal *Portal) *PortalService {
 	portal.EmitControlAPI = func(status ControlAPIStatus) {
 		app.Event.Emit("control-api-status", status)
 	}
+	portal.EmitLauncherShortcuts = func(status LauncherShortcutsStatus) {
+		app.Event.Emit("launcher-shortcuts-status", status)
+	}
 	return s
 }
 
@@ -47,10 +50,27 @@ func (s *PortalService) ServiceStartup(_ context.Context, _ application.ServiceO
 		log.Printf("control api: %v", err)
 	}
 	s.portal.syncTailnet()
+	s.portal.syncLauncherShortcutsAsync()
 	pollCtx, cancel := context.WithCancel(context.Background())
 	s.stopPoll = cancel
 	go pollForUpdates(pollCtx, s.app)
 	return nil
+}
+
+func (s *PortalService) GetLauncherShortcutsStatus() LauncherShortcutsStatus {
+	return s.portal.LauncherShortcutsStatus()
+}
+
+func (s *PortalService) SetLauncherShortcutsEnabled(enabled bool) (LauncherShortcutsStatus, error) {
+	return s.portal.SetLauncherShortcutsEnabled(enabled)
+}
+
+func (s *PortalService) SyncLauncherShortcuts() (LauncherShortcutsStatus, error) {
+	return s.portal.SyncLauncherShortcuts()
+}
+
+func (s *PortalService) OpenLauncherShortcutsDir() error {
+	return s.portal.OpenLauncherShortcutsDir()
 }
 
 func (s *PortalService) GetControlAPIStatus() ControlAPIStatus {

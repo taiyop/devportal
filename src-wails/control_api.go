@@ -319,6 +319,7 @@ func (p *Portal) controlAPIHandler() http.Handler {
 	mux.HandleFunc("PATCH /api/v1/apps/{id}", p.apiPatchApp)
 	mux.HandleFunc("DELETE /api/v1/apps/{id}", p.apiDeleteApp)
 	mux.HandleFunc("POST /api/v1/apps/{id}/start", p.apiStartApp)
+	mux.HandleFunc("POST /api/v1/apps/{id}/open", p.apiOpenApp)
 	mux.HandleFunc("POST /api/v1/apps/{id}/stop", p.apiStopApp)
 	mux.HandleFunc("POST /api/v1/apps/{id}/restart", p.apiRestartApp)
 	mux.HandleFunc("PUT /api/v1/apps/{id}/pinned", p.apiSetPinned)
@@ -794,6 +795,19 @@ func (p *Portal) apiStartApp(w http.ResponseWriter, r *http.Request) {
 	writeAPIJSON(w, http.StatusOK, view)
 }
 
+func (p *Portal) apiOpenApp(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	targetURL, view, err := p.PrepareOpenApp(id)
+	if err != nil {
+		writeAPIError(w, statusForPortalError(err), err.Error())
+		return
+	}
+	writeAPIJSON(w, http.StatusOK, map[string]any{
+		"url": targetURL,
+		"app": view,
+	})
+}
+
 func (p *Portal) apiStopApp(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	view, err := p.Stop(id)
@@ -1092,6 +1106,7 @@ func controlAPISchemaDocument() map[string]any {
 			{"method": "PATCH", "path": "/api/v1/apps/{id}", "summary": "Partially update an existing app"},
 			{"method": "DELETE", "path": "/api/v1/apps/{id}", "summary": "Delete an app (optional ?force=true to stop first)"},
 			{"method": "POST", "path": "/api/v1/apps/{id}/start", "summary": "Start an app (optional body: {pinned?: boolean}, default true)"},
+			{"method": "POST", "path": "/api/v1/apps/{id}/open", "summary": "Prepare reverse proxy or app startup and return the launch URL"},
 			{"method": "POST", "path": "/api/v1/apps/{id}/stop", "summary": "Stop an app"},
 			{"method": "POST", "path": "/api/v1/apps/{id}/restart", "summary": "Restart an app (optional body: {pinned?: boolean})"},
 			{"method": "PUT", "path": "/api/v1/apps/{id}/pinned", "summary": "Toggle Keep Alive pin on a running app ({pinned: boolean})"},

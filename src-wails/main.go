@@ -20,6 +20,7 @@ func init() {
 	application.RegisterEvent[AppsChangedEvent]("apps-changed")
 	application.RegisterEvent[CategoriesChangedEvent]("categories-changed")
 	application.RegisterEvent[ControlAPIStatus]("control-api-status")
+	application.RegisterEvent[LauncherShortcutsStatus]("launcher-shortcuts-status")
 }
 
 func main() {

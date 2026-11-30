@@ -37,6 +37,10 @@ export function GetGatewayStatus(): $CancellablePromise<$models.GatewayStatus> {
     return $Call.ByID(1984671839);
 }
 
+export function GetLauncherShortcutsStatus(): $CancellablePromise<$models.LauncherShortcutsStatus> {
+    return $Call.ByID(986557938);
+}
+
 export function GetLogs(id: string): $CancellablePromise<$models.LogEvent[] | null> {
     return $Call.ByID(3985295442, id);
 }
@@ -67,6 +71,10 @@ export function OpenAppURL(raw: string): $CancellablePromise<void> {
 
 export function OpenConfigPath(): $CancellablePromise<void> {
     return $Call.ByID(1086019818);
+}
+
+export function OpenLauncherShortcutsDir(): $CancellablePromise<void> {
+    return $Call.ByID(1738226517);
 }
 
 export function OpenTailnetURL(login: boolean): $CancellablePromise<void> {
@@ -105,6 +113,10 @@ export function SetGatewayPort(port: number): $CancellablePromise<$models.Gatewa
     return $Call.ByID(930655546, port);
 }
 
+export function SetLauncherShortcutsEnabled(enabled: boolean): $CancellablePromise<$models.LauncherShortcutsStatus> {
+    return $Call.ByID(958501669, enabled);
+}
+
 export function SetPinned(id: string, pinned: boolean): $CancellablePromise<$models.AppView> {
     return $Call.ByID(1478943487, id, pinned);
 }
@@ -135,6 +147,10 @@ export function StopApp(id: string): $CancellablePromise<$models.AppView> {
 
 export function StopGateway(): $CancellablePromise<$models.GatewayStatus> {
     return $Call.ByID(1075979311);
+}
+
+export function SyncLauncherShortcuts(): $CancellablePromise<$models.LauncherShortcutsStatus> {
+    return $Call.ByID(2252465883);
 }
 
 export function UpsertApp(input: $models.AppInput): $CancellablePromise<$models.AppView> {

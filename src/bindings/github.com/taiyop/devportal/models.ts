@@ -107,6 +107,14 @@ export interface GatewayStatus {
     "note": string;
 }
 
+export interface LauncherShortcutsStatus {
+    "supported": boolean;
+    "enabled": boolean;
+    "dir": string;
+    "count": number;
+    "error": string;
+}
+
 export interface LogEvent {
     "id": string;
     "stream": string;

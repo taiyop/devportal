@@ -205,6 +205,7 @@ func (p *Portal) refreshLiveFavicon(id string) {
 		}
 		if p.storeFavicon(id, data) {
 			p.emitFaviconView(id)
+			p.syncLauncherShortcutsAsync()
 		}
 		return
 	}

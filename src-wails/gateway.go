@@ -225,6 +225,51 @@ func (p *Portal) PrepareHostnameURL(raw string) (string, error) {
 	return u.String(), nil
 }
 
+func (p *Portal) PrepareOpenApp(id string) (string, AppView, error) {
+	inner := p.lock()
+	entry, err := findEntry(inner, id)
+	if err != nil {
+		p.unlock()
+		return "", AppView{}, err
+	}
+	rt := inner.runtime[entry.ID]
+	var directURL string
+	if rt != nil && rt.port != 0 {
+		directURL = loopbackURL(rt.bindHost, rt.port)
+	}
+	p.unlock()
+
+	if entry.Hostname != "" {
+		opened, prepErr := p.PrepareHostnameURL("http://" + fullHostname(entry.Hostname))
+		if prepErr != nil {
+			return "", AppView{}, prepErr
+		}
+		view, viewErr := p.ViewByID(entry.ID)
+		if viewErr != nil {
+			return "", AppView{}, viewErr
+		}
+		return opened, view, nil
+	}
+
+	if directURL != "" {
+		view, viewErr := p.ViewByID(entry.ID)
+		if viewErr != nil {
+			return "", AppView{}, viewErr
+		}
+		return directURL, view, nil
+	}
+
+	view, startErr := p.start(entry.ID, false)
+	if startErr != nil {
+		return "", AppView{}, startErr
+	}
+	p.emitStatus(view)
+	if view.URL == nil || strings.TrimSpace(*view.URL) == "" {
+		return "", AppView{}, errString("開く URL を解決できませんでした")
+	}
+	return *view.URL, view, nil
+}
+
 func listenGateway(port string) ([]net.Listener, error) {
 	v4, err := net.Listen("tcp4", net.JoinHostPort(loopbackV4, port))
 	if err != nil {

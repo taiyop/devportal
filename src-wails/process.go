@@ -88,15 +88,21 @@ type Portal struct {
 	controlNote           string
 	controlErr            string
 	controlInfoPath       string
-	tailnetMu             sync.Mutex
-	tailnet               *tailnetSession
-	tailnetClosed         bool
-	EmitStatus            func(AppView)
-	EmitLog               func(LogEvent)
-	EmitGateway           func(GatewayStatus)
-	EmitAppsChanged       func(AppsChangedEvent)
-	EmitCategoriesChanged func(CategoriesChangedEvent)
-	EmitControlAPI        func(ControlAPIStatus)
+	tailnetMu               sync.Mutex
+	tailnet                 *tailnetSession
+	tailnetClosed           bool
+	launcherMu              sync.Mutex
+	launcherDirOverride     string
+	launcherAppPathOverride string
+	launcherSkipLSRegister  bool
+	launcherErr             string
+	EmitStatus              func(AppView)
+	EmitLog                 func(LogEvent)
+	EmitGateway             func(GatewayStatus)
+	EmitAppsChanged         func(AppsChangedEvent)
+	EmitCategoriesChanged   func(CategoriesChangedEvent)
+	EmitControlAPI          func(ControlAPIStatus)
+	EmitLauncherShortcuts   func(LauncherShortcutsStatus)
 	shutdownOnce          sync.Once
 	startingMu            sync.Mutex
 	starting              map[string]struct{}
@@ -239,7 +245,6 @@ func decorateIdle(view AppView, entry AppEntry, rt *Runtime) AppView {
 
 func (p *Portal) Upsert(input AppInput) (AppEntry, error) {
 	inner := p.lock()
-	defer p.unlock()
 	oldFolder := ""
 	if input.ID != nil {
 		if id := strings.TrimSpace(*input.ID); id != "" {
@@ -250,9 +255,12 @@ func (p *Portal) Upsert(input AppInput) (AppEntry, error) {
 	}
 	entry, err := upsert(inner, input)
 	if err != nil {
+		p.unlock()
 		return AppEntry{}, err
 	}
 	p.captureLocalFaviconLocked(entry, oldFolder != "" && oldFolder != entry.Folder)
+	p.unlock()
+	p.syncLauncherShortcutsAsync()
 	return entry, nil
 }
 
@@ -441,6 +449,7 @@ func (p *Portal) Delete(id string) error {
 	if published {
 		p.syncTailnet()
 	}
+	p.syncLauncherShortcutsAsync()
 	p.emitAppsChanged()
 	return nil
 }
