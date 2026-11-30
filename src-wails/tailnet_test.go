@@ -395,3 +395,50 @@ func TestTailnetStatusFromIPNRequiresConfiguredTag(t *testing.T) {
 		}
 	})
 }
+
+func TestTailnetPortalServesWebAppAssetsToAllowedPeers(t *testing.T) {
+	p := &Portal{inner: Inner{file: tailnetTestConfig()}}
+	portal := p.tailnetPortal(tailnetTestHost, tailnetTestLookup)
+
+	for _, tt := range []struct {
+		path, contentType string
+	}{
+		{"/manifest.webmanifest", "application/manifest+json"},
+		{"/apple-touch-icon.png", "image/png"},
+		{"/icon-192.png", "image/png"},
+		{"/icon-512.png", "image/png"},
+		{"/icon-maskable-512.png", "image/png"},
+		{"/favicon-32.png", "image/png"},
+	} {
+		t.Run(tt.path, func(t *testing.T) {
+			for _, peer := range []struct {
+				addr string
+				want int
+			}{{"100.64.0.1:50001", http.StatusOK}, {"100.64.0.3:50003", http.StatusForbidden}} {
+				request := httptest.NewRequest(http.MethodGet, "https://"+tailnetTestHost+tt.path, nil)
+				request.RemoteAddr = peer.addr
+				rec := httptest.NewRecorder()
+				portal.ServeHTTP(rec, request)
+				if rec.Code != peer.want {
+					t.Fatalf("%s: status %d, want %d", peer.addr, rec.Code, peer.want)
+				}
+				if peer.want == http.StatusOK && rec.Header().Get("Content-Type") != tt.contentType {
+					t.Fatalf("content type %q, want %q", rec.Header().Get("Content-Type"), tt.contentType)
+				}
+			}
+		})
+	}
+
+	request := httptest.NewRequest(http.MethodGet, "https://"+tailnetTestHost+"/", nil)
+	request.RemoteAddr = "100.64.0.1:50001"
+	rec := httptest.NewRecorder()
+	portal.ServeHTTP(rec, request)
+	for _, tag := range []string{`rel="manifest" href="/manifest.webmanifest"`, `rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png"`} {
+		if !strings.Contains(rec.Body.String(), tag) {
+			t.Errorf("portal is missing %s", tag)
+		}
+	}
+	if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "manifest-src 'self'") {
+		t.Errorf("CSP blocks the manifest: %q", csp)
+	}
+}

@@ -103,11 +103,12 @@ func (p *Portal) tailnetPortal(host string, lookup tailnetLookup) http.HandlerFu
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		device := r.Context().Value(tailnetDeviceKey{}).(string)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; manifest-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "same-origin")
 		_ = tailnetPortalTemplate.Execute(w, p.tailnetGroups(host, device))
 	})
+	handleTailnetWebApp(mux)
 	mux.HandleFunc("POST /apps/{id}/{action}", func(w http.ResponseWriter, r *http.Request) {
 		id, action := r.PathValue("id"), r.PathValue("action")
 		device := r.Context().Value(tailnetDeviceKey{}).(string)

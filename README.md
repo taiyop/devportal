@@ -98,6 +98,7 @@ DevPortal の **設定 → ランチャー連携** で **「Alfred / Spotlight �
 2. DevPortal の **設定 → Tailscale** で「Tailnet で公開する」にチェックを入れ、必要に応じて**マシンのタグ**を変更して保存します。表示されたログインボタンで、DevPortal をタグ付きマシン（非ユーザー端末）の `devportal` ノードとして Tailnet に追加します。
 3. **アクセスを許可する端末**と**公開するアプリ**を選んで保存します。アプリごとに許可端末をさらに絞れます。初期設定では公開が無効で、許可端末と公開アプリは空です。
 4. 許可した端末を Tailscale に接続し、設定画面に表示された `https://devportal.<tailnet>.ts.net` を開きます。一覧からアプリを起動・停止でき、アプリのリンクを開くと必要に応じて自動起動します。
+   スマホでは共有メニューの「ホーム画面に追加」（iOS Safari）や「アプリをインストール」（Android Chrome）で、DevPortal アイコンの Web アプリとして登録できます。
 
 登録や実行コマンドの変更は、デスクトップ側で行います。Tailnet 側の [Grants](https://tailscale.com/docs/features/access-control/grants/grants-explained) を設定している場合は、許可端末から設定したタグ（例: `tag:devportal`）への TCP `443` と、設定画面に表示される公開アプリの TCP ポートを許可してください。
 
