@@ -25,7 +25,6 @@ type GatewayStatus struct {
 	Addr          string `json:"addr"`
 	Port          uint16 `json:"port"`
 	PreferredPort uint16 `json:"preferredPort"`
-	AllowLAN      bool   `json:"allowLan"`
 	Running       bool   `json:"running"`
 	Error         string `json:"error"`
 	Note          string `json:"note"`
@@ -59,16 +58,16 @@ func listenAddrsFor(port uint16) []string {
 	return append(addrs, ":0")
 }
 
-func (p *Portal) gatewayConfig() (uint16, bool) {
+func (p *Portal) preferredGatewayPort() uint16 {
 	inner := p.lock()
 	defer p.unlock()
-	return preferredGatewayPort(inner.file), inner.file.GatewayAllowLAN
+	return preferredGatewayPort(inner.file)
 }
 
 func (p *Portal) StartGateway() error {
 	p.gatewayMu.Lock()
-	port, allowLAN := p.gatewayConfig()
-	err := p.startGatewayLocked(listenAddrsFor(port), allowLAN)
+	port := p.preferredGatewayPort()
+	err := p.startGatewayLocked(listenAddrsFor(port))
 	p.gatewayMu.Unlock()
 	p.emitGateway()
 	p.emitAllViews()
@@ -77,21 +76,11 @@ func (p *Portal) StartGateway() error {
 
 func (p *Portal) SetGatewayPort(port uint16) error {
 	port = normalizeGatewayPort(port)
-	return p.setGatewayConfig(func(file *ConfigFile) {
-		file.GatewayPort = &port
-	})
-}
-
-func (p *Portal) SetGatewayAllowLAN(allow bool) error {
-	return p.setGatewayConfig(func(file *ConfigFile) { file.GatewayAllowLAN = allow })
-}
-
-func (p *Portal) setGatewayConfig(update func(*ConfigFile)) error {
 	p.gatewayMu.Lock()
 	inner := p.lock()
-	prev := inner.file
-	next := prev
-	update(&next)
+	prev := preferredGatewayPort(inner.file)
+	next := inner.file
+	next.GatewayPort = &port
 	err := saveConfig(inner.configPath, next)
 	if err == nil {
 		inner.file = next
@@ -102,11 +91,9 @@ func (p *Portal) setGatewayConfig(update func(*ConfigFile)) error {
 		return err
 	}
 
-	port := preferredGatewayPort(next)
-	changed := preferredGatewayPort(prev) != port || prev.GatewayAllowLAN != next.GatewayAllowLAN
-	if changed && p.gateway != nil {
+	if prev != port && p.gateway != nil {
 		p.stopGatewayLocked()
-		err = p.startGatewayLocked(listenAddrsFor(port), next.GatewayAllowLAN)
+		err = p.startGatewayLocked(listenAddrsFor(port))
 	}
 	p.gatewayMu.Unlock()
 	p.emitGateway()
@@ -114,18 +101,9 @@ func (p *Portal) setGatewayConfig(update func(*ConfigFile)) error {
 	return err
 }
 
-func (p *Portal) startGatewayLocked(addrs []string, allowLAN bool) error {
+func (p *Portal) startGatewayLocked(addrs []string) error {
 	if p.gateway != nil {
 		return nil
-	}
-	var lan []gatewayLANAddress
-	if allowLAN {
-		var err error
-		lan, err = gatewayLANAddresses()
-		if err != nil {
-			p.gatewayErr = fmt.Sprintf("LAN のアドレスを取得できません: %v", err)
-			return errString(p.gatewayErr)
-		}
 	}
 
 	preferred := listenPortOf(addrs[0])
@@ -136,7 +114,7 @@ func (p *Portal) startGatewayLocked(addrs []string, allowLAN bool) error {
 	busyPreferred := false
 	for i, addr := range addrs {
 		candidate := listenPortOf(addr)
-		listeners, err := listenGateway(strconv.Itoa(candidate), lan)
+		listeners, err := listenGateway(strconv.Itoa(candidate))
 		if err != nil {
 			if candidate == preferred {
 				deniedPreferred = deniedPreferred || listenDenied(err)
@@ -163,10 +141,7 @@ func (p *Portal) startGatewayLocked(addrs []string, allowLAN bool) error {
 				note = fmt.Sprintf(":%d で待ち受けています。", port)
 			}
 		}
-		if allowLAN && len(lan) == 0 {
-			note = strings.TrimSpace(note + " LAN 用のアドレスが見つかりません。")
-		}
-		p.serveGatewayLocked(listeners, port, note, allowLAN)
+		p.serveGatewayLocked(listeners, port, note)
 		p.syncInnerGatewayPort(port)
 		return nil
 	}
@@ -175,13 +150,11 @@ func (p *Portal) startGatewayLocked(addrs []string, allowLAN bool) error {
 	return errString(p.gatewayErr)
 }
 
-func (p *Portal) serveGatewayLocked(listeners []net.Listener, port uint16, note string, allowLAN bool) {
+func (p *Portal) serveGatewayLocked(listeners []net.Listener, port uint16, note string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	srv := &http.Server{
-		Addr: listeners[0].Addr().String(),
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			p.handleGateway(w, r, allowLAN)
-		}),
+		Addr:              listeners[0].Addr().String(),
+		Handler:           http.HandlerFunc(p.handleGateway),
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -252,11 +225,94 @@ func (p *Portal) PrepareHostnameURL(raw string) (string, error) {
 	return u.String(), nil
 }
 
+func listenGateway(port string) ([]net.Listener, error) {
+	v4, err := net.Listen("tcp4", net.JoinHostPort(loopbackV4, port))
+	if err != nil {
+		if listenDenied(err) && port != "0" {
+			return listenWildcardLoopbackOnly(port, err)
+		}
+		return nil, err
+	}
+	listeners := []net.Listener{loopbackOnlyListener{Listener: v4}}
+	port = itoaPort(tcpListenPort(v4))
+	v6, v6Err := net.Listen("tcp6", net.JoinHostPort(loopbackV6, port))
+	if v6Err == nil {
+		listeners = append(listeners, loopbackOnlyListener{Listener: v6})
+	} else if !isUnsupportedIPv6(v6Err) {
+		_ = v4.Close()
+		return nil, v6Err
+	}
+	return listeners, nil
+}
+
+// On macOS, unprivileged processes cannot bind ports < 1024 on a specific IP
+// such as 127.0.0.1:80, whereas binding wildcard 0.0.0.0:80 / [::]:80 is
+// permitted. Wrapping wildcard listeners in loopbackOnlyListener keeps
+// *.devportal.localhost portless while immediately dropping non-loopback peers.
+func listenWildcardLoopbackOnly(port string, deniedErr error) ([]net.Listener, error) {
+	if n, err := strconv.ParseUint(port, 10, 16); err == nil && n > 0 && isOpen(uint16(n)) {
+		return nil, syscall.EADDRINUSE
+	}
+	v4, err := net.Listen("tcp4", net.JoinHostPort("0.0.0.0", port))
+	if err != nil {
+		if listenBusy(err) {
+			return nil, err
+		}
+		return nil, deniedErr
+	}
+	listeners := []net.Listener{loopbackOnlyListener{Listener: v4}}
+	v6, v6Err := net.Listen("tcp6", net.JoinHostPort("::", port))
+	if v6Err == nil {
+		listeners = append(listeners, loopbackOnlyListener{Listener: v6})
+	} else if !isUnsupportedIPv6(v6Err) {
+		_ = v4.Close()
+		if listenBusy(v6Err) {
+			return nil, v6Err
+		}
+		return nil, deniedErr
+	}
+	return listeners, nil
+}
+
+type loopbackOnlyListener struct {
+	net.Listener
+}
+
+func (l loopbackOnlyListener) Accept() (net.Conn, error) {
+	for {
+		conn, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		if allowsLoopbackConn(conn.LocalAddr(), conn.RemoteAddr()) {
+			return conn, nil
+		}
+		if tc, ok := conn.(*net.TCPConn); ok {
+			_ = tc.SetLinger(0)
+		}
+		_ = conn.Close()
+	}
+}
+
+func allowsLoopbackConn(local, remote net.Addr) bool {
+	return isLoopbackTCPAddr(local) && isLoopbackTCPAddr(remote)
+}
+
+func isLoopbackTCPAddr(addr net.Addr) bool {
+	ta, ok := addr.(*net.TCPAddr)
+	return ok && ta.IP != nil && ta.IP.IsLoopback()
+}
+
+func isUnsupportedIPv6(err error) bool {
+	return errors.Is(err, syscall.EAFNOSUPPORT) ||
+		errors.Is(err, syscall.EADDRNOTAVAIL) ||
+		errors.Is(err, syscall.EPROTONOSUPPORT)
+}
+
 func (p *Portal) GatewayStatus() GatewayStatus {
 	p.gatewayMu.Lock()
 	defer p.gatewayMu.Unlock()
-	preferred, allowLAN := p.gatewayConfig()
-	return p.gatewaySnapshot(preferred, allowLAN)
+	return p.gatewaySnapshot(p.preferredGatewayPort())
 }
 
 func (p *Portal) emitGateway() {
@@ -280,7 +336,7 @@ func (p *Portal) syncInnerGatewayPort(port uint16) {
 	p.unlock()
 }
 
-func (p *Portal) gatewaySnapshot(preferred uint16, allowLAN bool) GatewayStatus {
+func (p *Portal) gatewaySnapshot(preferred uint16) GatewayStatus {
 	preferred = normalizeGatewayPort(preferred)
 	port := p.gatewayPort
 	if port == 0 {
@@ -290,7 +346,6 @@ func (p *Portal) gatewaySnapshot(preferred uint16, allowLAN bool) GatewayStatus 
 		Addr:          "http://" + displayListenAddr(p.gatewayListen, port),
 		Port:          port,
 		PreferredPort: preferred,
-		AllowLAN:      allowLAN,
 		Running:       p.gateway != nil && p.gatewayErr == "",
 		Error:         p.gatewayErr,
 		Note:          p.gatewayNote,
@@ -362,13 +417,10 @@ func listenBusy(err error) bool {
 		strings.Contains(msg, "only one usage of each socket address")
 }
 
-func (p *Portal) handleGateway(w http.ResponseWriter, r *http.Request, allowLAN bool) {
+func (p *Portal) handleGateway(w http.ResponseWriter, r *http.Request) {
 	label := hostLabelFromRequest(r.Host)
-	if label == "" && allowLAN {
-		label = hostLabelForSuffix(r.Host, lanHostnameSuffix)
-	}
 	if label == "" {
-		http.Error(w, "DevPortal: ホスト名が無効です", http.StatusBadRequest)
+		http.Error(w, "DevPortal: Host ヘッダが *.devportal.localhost ではありません\n", http.StatusBadRequest)
 		return
 	}
 	inner := p.lock()

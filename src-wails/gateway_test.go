@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -24,7 +24,7 @@ func TestGatewayUnknownHost(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.Host = "missing.devportal.localhost"
-	p.handleGateway(rec, req, false)
+	p.handleGateway(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("code %d body %s", rec.Code, rec.Body.String())
 	}
@@ -50,7 +50,7 @@ func TestGatewayWakesStoppedApp(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.Host = "notes.devportal.localhost"
-	p.handleGateway(rec, req, false)
+	p.handleGateway(rec, req)
 	if strings.Contains(rec.Body.String(), "アプリは停止中です") {
 		t.Fatal("stopped apps should wake on domain access")
 	}
@@ -87,7 +87,7 @@ func TestGatewayProxiesRunningApp(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/hello", nil)
 	req.Host = "notes.devportal.localhost"
-	p.handleGateway(rec, req, false)
+	p.handleGateway(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("code %d body %s", rec.Code, rec.Body.String())
 	}
@@ -132,7 +132,7 @@ func TestGatewayProxiesIPv6Loopback(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/hello", nil)
 	req.Host = "notes.devportal.localhost"
-	p.handleGateway(rec, req, false)
+	p.handleGateway(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("code %d body %s", rec.Code, rec.Body.String())
 	}
@@ -270,6 +270,14 @@ func TestGatewayFallsBackWhenFirstPortBusy(t *testing.T) {
 }
 
 func TestStartGatewaySkipsPort80WithoutFailing(t *testing.T) {
+	port80BusyBefore := isOpen(80)
+	if !port80BusyBefore && runtime.GOOS == "darwin" {
+		if ln, err := net.Listen("tcp4", "0.0.0.0:80"); err != nil {
+			port80BusyBefore = true
+		} else {
+			_ = ln.Close()
+		}
+	}
 	p := newTestPortal()
 	if err := p.StartGateway(); err != nil {
 		t.Fatal(err)
@@ -281,6 +289,9 @@ func TestStartGatewaySkipsPort80WithoutFailing(t *testing.T) {
 	}
 	if st.Port == 0 {
 		t.Fatal("missing port")
+	}
+	if runtime.GOOS == "darwin" && !port80BusyBefore && st.Port != 80 {
+		t.Fatalf("expected port 80 on macOS when free, got %+v", st)
 	}
 	if st.Port == 80 && st.Note != "" {
 		t.Fatalf("unexpected note on port 80: %q", st.Note)
@@ -417,9 +428,6 @@ func TestGatewayAcceptsIPv4AndIPv6(t *testing.T) {
 	}
 	t.Cleanup(p.StopGateway)
 	st := p.GatewayStatus()
-	if st.AllowLAN {
-		t.Fatal("LAN access is enabled by default")
-	}
 	if !st.Running {
 		t.Fatalf("status %+v", st)
 	}
@@ -444,111 +452,122 @@ func TestGatewayAcceptsIPv4AndIPv6(t *testing.T) {
 	}
 }
 
-func TestGatewayLANSettingPersists(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "apps.yml")
-	if err := os.WriteFile(path, []byte("apps: []\n"), 0o600); err != nil {
-		t.Fatal(err)
+func TestAllowsLoopbackConn(t *testing.T) {
+	tcp := func(ip string, port int) net.Addr {
+		return &net.TCPAddr{IP: net.ParseIP(ip), Port: port}
 	}
-	file, err := loadConfig(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := newTestPortal()
-	p.inner.configPath = path
-	p.inner.file = file
-	if p.GatewayStatus().AllowLAN {
-		t.Fatal("existing config should default to loopback")
-	}
-	for _, allow := range []bool{true, false} {
-		if err := p.SetGatewayAllowLAN(allow); err != nil {
-			t.Fatal(err)
-		}
-		loaded, err := loadConfig(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if status := p.GatewayStatus(); status.AllowLAN != allow || status.Running || loaded.GatewayAllowLAN != allow {
-			t.Fatalf("allow=%t, status=%+v, saved=%t", allow, status, loaded.GatewayAllowLAN)
-		}
-	}
-}
-
-func TestGatewayLANListenerAllowsOnlyItsPrivateSubnet(t *testing.T) {
-	for _, test := range []struct {
-		subnet, allowed, denied string
+	for _, tc := range []struct {
+		local, remote net.Addr
+		want          bool
 	}{
-		{"192.168.50.0/24", "192.168.50.10", "192.168.51.10"},
-		{"fd00:50::/64", "fd00:50::10", "fd00:51::10"},
-		{"10.0.0.0/4", "10.1.0.10", "12.1.0.10"},
+		{tcp("127.0.0.1", 80), tcp("127.0.0.1", 50000), true},
+		{tcp("::1", 80), tcp("::1", 50000), true},
+		{tcp("::ffff:127.0.0.1", 80), tcp("::ffff:127.0.0.1", 50000), true},
+		{tcp("127.0.0.1", 80), tcp("192.168.1.20", 50000), false},
+		{tcp("192.168.1.10", 80), tcp("192.168.1.10", 50000), false},
+		{tcp("192.168.1.10", 80), tcp("192.168.1.20", 50000), false},
+		{tcp("100.90.10.1", 80), tcp("100.90.10.2", 50000), false},
+		{tcp("fd7a:115c:a1e0::1", 80), tcp("fd7a:115c:a1e0::2", 50000), false},
 	} {
-		_, network, err := net.ParseCIDR(test.subnet)
-		if err != nil {
-			t.Fatal(err)
-		}
-		listener := gatewayLANListener{subnet: network}
-		if !listener.allows(net.ParseIP(test.allowed)) || listener.allows(net.ParseIP(test.denied)) {
-			t.Fatalf("incorrect allow/deny for %s", test.subnet)
+		if got := allowsLoopbackConn(tc.local, tc.remote); got != tc.want {
+			t.Fatalf("allowsLoopbackConn(%v, %v) = %t, want %t", tc.local, tc.remote, got, tc.want)
 		}
 	}
 }
 
-func TestGatewayToggleLANChangesLiveListeners(t *testing.T) {
-	addresses, err := gatewayLANAddresses()
+func TestLoopbackOnlyListenerRejectsNonLoopbackAndLANHostnames(t *testing.T) {
+	rawLn, err := net.Listen("tcp4", "0.0.0.0:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(addresses) == 0 {
-		t.Skip("no LAN interface")
-	}
-	p := newTestPortal()
-	p.inner.configPath = filepath.Join(t.TempDir(), "apps.yml")
-	port := uint16(listenPortOf(freeLocalAddr(t)))
-	p.inner.file.GatewayPort = &port
+	port := tcpListenPort(rawLn)
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer backend.Close()
 	backendPort := tcpListenPort(backend.Listener)
+
+	p := newTestPortal()
 	p.inner.file.Apps = []AppEntry{{ID: "notes", Hostname: "notes", Port: &backendPort}}
 	p.inner.runtime["notes"] = &Runtime{port: backendPort, ready: true}
-	if err := p.StartGateway(); err != nil {
-		t.Fatal(err)
-	}
+	p.gatewayMu.Lock()
+	p.serveGatewayLocked([]net.Listener{loopbackOnlyListener{Listener: rawLn}}, port, "")
+	p.syncInnerGatewayPort(port)
+	p.gatewayMu.Unlock()
 	t.Cleanup(p.StopGateway)
 
 	client := &http.Client{Timeout: 2 * time.Second}
 	defer client.CloseIdleConnections()
-	for _, allow := range []bool{false, true, false} {
-		if err := p.SetGatewayAllowLAN(allow); err != nil {
-			t.Fatal(err)
-		}
-		status := p.GatewayStatus()
-		if !status.Running || status.AllowLAN != allow {
-			t.Fatalf("allow=%t, status=%+v", allow, status)
-		}
-		lanAddr := net.JoinHostPort(addresses[0].host, itoaPort(status.Port))
-		if !allow {
-			if conn, err := net.DialTimeout("tcp", lanAddr, time.Second); err == nil {
-				_ = conn.Close()
-				t.Fatalf("LAN connection to %s while disabled", lanAddr)
-			}
+
+	loopbackReq, err := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/", port), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loopbackReq.Host = "notes.devportal.localhost"
+	resp, err := client.Do(loopbackReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("loopback status %d", resp.StatusCode)
+	}
+
+	lanHostReq, err := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/", port), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lanHostReq.Host = "notes.devportal.home.arpa"
+	lanHostResp, err := client.Do(lanHostReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lanHostResp.Body.Close()
+	if lanHostResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for LAN hostname, got %d", lanHostResp.StatusCode)
+	}
+
+	nonLoopbackIP := firstNonLoopbackIPv4(t)
+	if nonLoopbackIP == "" {
+		return
+	}
+	extReq, err := http.NewRequest(http.MethodGet, fmt.Sprintf("http://%s:%d/", nonLoopbackIP, port), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extReq.Host = "notes.devportal.localhost"
+	if extResp, err := client.Do(extReq); err == nil {
+		extResp.Body.Close()
+		t.Fatalf("expected non-loopback connection to %s to be rejected, got status %d", nonLoopbackIP, extResp.StatusCode)
+	}
+}
+
+func firstNonLoopbackIPv4(t *testing.T) string {
+	t.Helper()
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 			continue
 		}
-		target := url.URL{Scheme: "http", Host: lanAddr, Path: "/"}
-		req, err := http.NewRequest(http.MethodGet, target.String(), nil)
+		addrs, err := iface.Addrs()
 		if err != nil {
-			t.Fatal(err)
+			continue
 		}
-		req.Host = "notes.devportal.home.arpa"
-		resp, err := client.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusNoContent {
-			t.Fatalf("LAN hostname routing: status %d", resp.StatusCode)
+		for _, addr := range addrs {
+			ipNet, ok := addr.(*net.IPNet)
+			if !ok || ipNet.IP == nil {
+				continue
+			}
+			ip4 := ipNet.IP.To4()
+			if ip4 != nil && !ip4.IsLoopback() && !ip4.IsUnspecified() {
+				return ip4.String()
+			}
 		}
 	}
+	return ""
 }
 
 func TestPrepareHostnameURLStartsGateway(t *testing.T) {
@@ -588,7 +607,7 @@ func (p *Portal) listenAndServeGateway(addr string) error {
 
 func (p *Portal) listenFirstAvailable(addrs []string) error {
 	p.gatewayMu.Lock()
-	err := p.startGatewayLocked(addrs, false)
+	err := p.startGatewayLocked(addrs)
 	p.gatewayMu.Unlock()
 	p.emitGateway()
 	p.emitAllViews()
