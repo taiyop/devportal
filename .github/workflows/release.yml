@@ -30,12 +30,6 @@ jobs:
         with:
           bun-version: latest
 
-      - name: Install Wails v3 CLI
-        run: go install github.com/wailsapp/wails/v3/cmd/wails3@latest
-
-      - name: Install frontend dependencies
-        run: bun install --frozen-lockfile
-
       - name: Resolve app version from tag
         run: |
           TAG="${GITHUB_REF_NAME}"
@@ -57,6 +51,21 @@ jobs:
           echo "APP_VERSION=${VERSION}" >> "$GITHUB_ENV"
           echo "IS_PRERELEASE=${IS_PRERELEASE}" >> "$GITHUB_ENV"
 
+      - name: Resolve release notes
+        run: |
+          RELEASE_NOTES_PATH="${RUNNER_TEMP}/release-notes.md"
+          bun ./scripts/release-notes.mjs resolve \
+            --tag "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --out "${RELEASE_NOTES_PATH}"
+          echo "RELEASE_NOTES_PATH=${RELEASE_NOTES_PATH}" >> "$GITHUB_ENV"
+
+      - name: Install Wails v3 CLI
+        run: go install github.com/wailsapp/wails/v3/cmd/wails3@latest
+
+      - name: Install frontend dependencies
+        run: bun install --frozen-lockfile
+
       - name: Build macOS DMG and Updater Package
         run: |
           cd src-wails
@@ -73,15 +82,6 @@ jobs:
             exit 1
           fi
           echo "Info.plist CFBundleShortVersionString=${GOT}"
-
-      - name: Resolve release notes
-        run: |
-          RELEASE_NOTES_PATH="${RUNNER_TEMP}/release-notes.md"
-          bun ./scripts/release-notes.mjs resolve \
-            --tag "${GITHUB_REF_NAME}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --out "${RELEASE_NOTES_PATH}"
-          echo "RELEASE_NOTES_PATH=${RELEASE_NOTES_PATH}" >> "$GITHUB_ENV"
 
       - name: Create GitHub Release and Upload Assets
         uses: softprops/action-gh-release@v2
