@@ -16,6 +16,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -72,6 +74,15 @@ jobs:
           fi
           echo "Info.plist CFBundleShortVersionString=${GOT}"
 
+      - name: Resolve release notes
+        run: |
+          RELEASE_NOTES_PATH="${RUNNER_TEMP}/release-notes.md"
+          bun ./scripts/release-notes.mjs resolve \
+            --tag "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --out "${RELEASE_NOTES_PATH}"
+          echo "RELEASE_NOTES_PATH=${RELEASE_NOTES_PATH}" >> "$GITHUB_ENV"
+
       - name: Create GitHub Release and Upload Assets
         uses: softprops/action-gh-release@v2
         with:
@@ -79,7 +90,8 @@ jobs:
             src-wails/bin/*.dmg
             src-wails/bin/*.zip
             src-wails/bin/SHA256SUMS
-          generate_release_notes: true
+          body_path: ${{ env.RELEASE_NOTES_PATH }}
+          generate_release_notes: false
           draft: false
           prerelease: ${{ env.IS_PRERELEASE == 'true' }}
         env:
