@@ -6,11 +6,22 @@ const DEFAULT_REPO = "taiyop/devportal";
 const RELEASES_DIR = resolve(process.cwd(), "docs", "releases");
 
 const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/i;
+const RELEASE_TAG_RE = /^[vV]?\d/;
+const NIGHTLY_RE = /nightly/i;
+const ZERO_OID_RE = /^0+$/;
 
 function normalizeVersion(tagOrVersion) {
   return String(tagOrVersion ?? "")
     .trim()
     .replace(/^[vV]/, "");
+}
+
+function isReleaseTag(tag) {
+  return RELEASE_TAG_RE.test(String(tag ?? "").trim());
+}
+
+function isNightlyTag(tag) {
+  return NIGHTLY_RE.test(String(tag ?? "").trim());
 }
 
 function parseSemver(tag) {
@@ -189,18 +200,130 @@ function buildFallbackNotes({ tag, version, prevTag, repo, commits }) {
   return `${lines.join("\n").trimEnd()}\n`;
 }
 
-function findNotesFile(version, tag) {
-  const candidates = [join(RELEASES_DIR, `${version}.md`)];
+function candidateRelPaths(version, tag) {
+  const rels = [`docs/releases/${version}.md`];
   if (tag && tag !== version) {
-    candidates.push(join(RELEASES_DIR, `${tag}.md`));
+    rels.push(`docs/releases/${tag}.md`);
   }
-  for (const file of candidates) {
+  return rels;
+}
+
+function findNotesFile(version, tag) {
+  for (const rel of candidateRelPaths(version, tag)) {
+    const file = resolve(process.cwd(), rel);
     if (existsSync(file)) {
       const content = readFileSync(file, "utf8").trim();
-      if (content.length > 0) return { path: file, content };
+      if (content.length > 0) return { path: file, relPath: rel, content };
     }
   }
   return null;
+}
+
+function findNotesInGitRef(ref, version, tag) {
+  const commit = `${ref}^{commit}`;
+  for (const rel of candidateRelPaths(version, tag)) {
+    const spec = `${commit}:${rel}`;
+    try {
+      execFileSync("git", ["cat-file", "-e", spec], {
+        stdio: ["ignore", "ignore", "ignore"],
+      });
+    } catch {
+      continue;
+    }
+    const content = execFileSync("git", ["show", spec], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+    return { path: spec, relPath: rel, content };
+  }
+  return null;
+}
+
+function hasMeaningfulBody(sectionText) {
+  const lines = sectionText
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line && !/^#{1,6}\s/.test(line) && !/^[-*_]{3,}$/.test(line));
+  return lines.some((line) => !/^[-*+]\s*$/.test(line) && !/^\*\*Full Changelog\*\*:/i.test(line));
+}
+
+function validateReleaseNotesContent(content, relPath) {
+  const stripped = String(content ?? "").replace(/<!--[\s\S]*?-->/g, "").trim();
+  if (!stripped) {
+    return `${relPath} が空です / ${relPath} is empty.`;
+  }
+
+  const jaMatch = /^##\s+日本語\s*$/m.exec(stripped);
+  const enMatch = /^##\s+English\s*$/m.exec(stripped);
+  if (!jaMatch || !enMatch) {
+    return `${relPath} には \`## 日本語\` と \`## English\` の両セクションが必要です / ${relPath} must contain both \`## 日本語\` and \`## English\` sections.`;
+  }
+
+  const sections = [
+    { name: "日本語", index: jaMatch.index, endOfHeading: jaMatch.index + jaMatch[0].length },
+    { name: "English", index: enMatch.index, endOfHeading: enMatch.index + enMatch[0].length },
+  ].sort((a, b) => a.index - b.index);
+
+  for (let i = 0; i < sections.length; i++) {
+    const start = sections[i].endOfHeading;
+    const end = i + 1 < sections.length ? sections[i + 1].index : stripped.length;
+    const body = stripped.slice(start, end);
+    if (!hasMeaningfulBody(body)) {
+      return `${relPath} の \`## ${sections[i].name}\` セクションに変更内容が記載されていません / \`## ${sections[i].name}\` section in ${relPath} has no content.`;
+    }
+  }
+
+  return null;
+}
+
+function validateTagNotes({ tag, ref }) {
+  if (!isReleaseTag(tag)) {
+    return { ok: true, skipped: true, reason: "not a release tag" };
+  }
+  if (isNightlyTag(tag)) {
+    return { ok: true, skipped: true, reason: "nightly release" };
+  }
+
+  const version = normalizeVersion(tag);
+  const expectedRel = `docs/releases/${version}.md`;
+  const found = ref ? findNotesInGitRef(ref, version, tag) : findNotesFile(version, tag);
+
+  if (!found) {
+    const onDisk = ref && existsSync(resolve(process.cwd(), expectedRel));
+    const hint = onDisk
+      ? `${expectedRel} は作業ツリーに存在しますが、タグ \`${tag}\` のコミットに含まれていません。コミットしてタグを付け直してください。`
+      : `リリースノート ${expectedRel} が見つかりません。`;
+    return {
+      ok: false,
+      version,
+      expectedRel,
+      message: [
+        `[release-notes] タグ \`${tag}\` は nightly 以外のリリースですが、有効なリリースノートがありません。`,
+        `  ${hint}`,
+        `  Non-nightly release tag \`${tag}\` requires committed bilingual release notes at ${expectedRel}.`,
+        "",
+        "  手順 / Next steps:",
+        `    1. bun run release:notes scaffold ${version}`,
+        `    2. ${expectedRel} に日本語・英語で変更内容を記載してコミット`,
+        `    3. git tag -f ${tag} && git push origin main ${tag}`,
+      ].join("\n"),
+    };
+  }
+
+  const contentError = validateReleaseNotesContent(found.content, found.relPath);
+  if (contentError) {
+    return {
+      ok: false,
+      version,
+      expectedRel: found.relPath,
+      message: [
+        `[release-notes] タグ \`${tag}\` のリリースノート (${found.relPath}) の内容が不足しています。`,
+        `  ${contentError}`,
+      ].join("\n"),
+    };
+  }
+
+  return { ok: true, skipped: false, found };
 }
 
 function resolveNotes(args) {
@@ -212,7 +335,12 @@ function resolveNotes(args) {
   const repo = args.repo || detectRepo();
   const prevTag = findPreviousTag(tag);
 
-  const existing = findNotesFile(version, tag);
+  const check = validateTagNotes({ tag, ref: args.ref });
+  if (!check.ok) {
+    throw new Error(check.message);
+  }
+
+  const existing = check.found || findNotesFile(version, tag);
   let output;
   if (existing) {
     output = existing.content;
@@ -226,7 +354,7 @@ function resolveNotes(args) {
     const commits = collectCommits(prevTag, targetRef);
     output = buildFallbackNotes({ tag, version, prevTag, repo, commits });
     console.error(
-      `No release notes file found for ${version}; generated fallback from ${commits.length} commit(s) (${prevTag ?? "initial"}..${targetRef}).`,
+      `No release notes file found for nightly tag ${version}; generated fallback from ${commits.length} commit(s) (${prevTag ?? "initial"}..${targetRef}).`,
     );
   }
 
@@ -236,6 +364,53 @@ function resolveNotes(args) {
     writeFileSync(outPath, output, "utf8");
   } else {
     process.stdout.write(output);
+  }
+}
+
+function checkTag(args) {
+  const tag = args.tag || args.positional[0];
+  if (!tag) {
+    throw new Error("Usage: node scripts/release-notes.mjs check --tag <tag> [--ref <git-ref>]");
+  }
+  const result = validateTagNotes({ tag, ref: args.ref });
+  if (!result.ok) {
+    console.error(result.message);
+    process.exit(1);
+  }
+  if (result.skipped) {
+    console.error(`[release-notes] Skipped \`${tag}\` (${result.reason}).`);
+  } else {
+    console.error(`[release-notes] OK: ${result.found.relPath} verified for \`${tag}\`.`);
+  }
+}
+
+function checkPrePush() {
+  const input = readFileSync(0, "utf8");
+  const lines = input.split("\n").map((line) => line.trim()).filter(Boolean);
+  const errors = [];
+
+  for (const line of lines) {
+    const [localRef, localOid, remoteRef] = line.split(/\s+/);
+    if (!localOid || ZERO_OID_RE.test(localOid)) {
+      // Ref deletion (e.g. git push --delete origin <tag>) is always allowed.
+      continue;
+    }
+
+    const refName = remoteRef && remoteRef.startsWith("refs/tags/") ? remoteRef : localRef;
+    if (!refName || !refName.startsWith("refs/tags/")) {
+      continue;
+    }
+
+    const tag = refName.slice("refs/tags/".length);
+    const result = validateTagNotes({ tag, ref: localOid });
+    if (!result.ok) {
+      errors.push(result.message);
+    }
+  }
+
+  if (errors.length > 0) {
+    console.error(errors.join("\n\n"));
+    process.exit(1);
   }
 }
 
@@ -323,13 +498,19 @@ function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.command === "resolve") {
     resolveNotes(args);
+  } else if (args.command === "check") {
+    checkTag(args);
+  } else if (args.command === "check-pre-push") {
+    checkPrePush();
   } else if (args.command === "scaffold") {
     scaffoldNotes(args);
   } else {
     console.error(
       [
         "Usage:",
-        "  node scripts/release-notes.mjs resolve --tag <tag> [--out <file>] [--repo <owner/name>]",
+        "  node scripts/release-notes.mjs resolve --tag <tag> [--ref <git-ref>] [--out <file>] [--repo <owner/name>]",
+        "  node scripts/release-notes.mjs check --tag <tag> [--ref <git-ref>]",
+        "  node scripts/release-notes.mjs check-pre-push",
         "  node scripts/release-notes.mjs scaffold <version> [--tag <tag>] [--force]",
       ].join("\n"),
     );
