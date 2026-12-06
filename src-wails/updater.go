@@ -140,6 +140,11 @@ const updaterWindowCSS = `
 @media (prefers-color-scheme: dark) {
   :root { --accent: #0a84ff; }
 }
+.u__btn.u__btn--primary:hover:not(:disabled),
+.u__btn.u__btn--primary:active:not(:disabled) {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
 `
 
 func installApplicationMenu(app *application.App) {

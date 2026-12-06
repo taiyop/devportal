@@ -253,3 +253,16 @@ func TestPortalSetUpdateChannelPersists(t *testing.T) {
 		t.Fatalf("channel changed after invalid input: %q", portal.UpdateChannel())
 	}
 }
+
+func TestUpdaterWindowCSSPreservesPrimaryButtonHoverBackground(t *testing.T) {
+	for _, want := range []string{
+		".u__btn.u__btn--primary:hover:not(:disabled)",
+		".u__btn.u__btn--primary:active:not(:disabled)",
+		"background: var(--accent);",
+		"color: var(--accent-fg);",
+	} {
+		if !strings.Contains(updaterWindowCSS, want) {
+			t.Errorf("updaterWindowCSS missing %q", want)
+		}
+	}
+}
