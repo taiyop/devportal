@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"io"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/updater"
 	"github.com/wailsapp/wails/v3/pkg/updater/providers/github"
@@ -150,21 +152,34 @@ func TestNormalizeAndParseUpdateChannel(t *testing.T) {
 }
 
 type stubUpdateProvider struct {
-	name          string
-	checkRelease  *updater.Release
-	checkCalls    int
-	downloadCalls int
+	name            string
+	checkRelease    *updater.Release
+	checkCalls      int
+	downloadCalls   int
+	lastCheckCtx    context.Context
+	lastDownloadCtx context.Context
+	downloadErrs    []error
 }
 
 func (s *stubUpdateProvider) Name() string { return s.name }
 
-func (s *stubUpdateProvider) Check(_ context.Context, _ updater.CheckRequest) (*updater.Release, error) {
+func (s *stubUpdateProvider) Check(ctx context.Context, _ updater.CheckRequest) (*updater.Release, error) {
 	s.checkCalls++
-	return s.checkRelease, nil
+	s.lastCheckCtx = ctx
+	return s.checkRelease, ctx.Err()
 }
 
-func (s *stubUpdateProvider) Download(_ context.Context, _ *updater.Release, _ io.Writer, _ func(written, total int64)) error {
+func (s *stubUpdateProvider) Download(ctx context.Context, _ *updater.Release, _ io.Writer, _ func(written, total int64)) error {
 	s.downloadCalls++
+	s.lastDownloadCtx = ctx
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(s.downloadErrs) > 0 {
+		err := s.downloadErrs[0]
+		s.downloadErrs = s.downloadErrs[1:]
+		return err
+	}
 	return nil
 }
 
@@ -264,5 +279,62 @@ func TestUpdaterWindowCSSPreservesPrimaryButtonHoverBackground(t *testing.T) {
 		if !strings.Contains(updaterWindowCSS, want) {
 			t.Errorf("updaterWindowCSS missing %q", want)
 		}
+	}
+}
+
+func TestChannelAwareProviderAppliesPerCallTimeoutsAndAllowsRetry(t *testing.T) {
+	stable := &stubUpdateProvider{
+		name:         "github-stable",
+		checkRelease: &updater.Release{Version: "0.5.2", Channel: "stable"},
+		downloadErrs: []error{context.DeadlineExceeded, nil},
+	}
+	p := &channelAwareProvider{
+		stable: stable,
+		beta:   &stubUpdateProvider{name: "github-beta"},
+		channel: func() UpdateChannel {
+			return UpdateChannelStable
+		},
+	}
+
+	parentCtx := context.Background()
+	rel, err := p.Check(parentCtx, updater.CheckRequest{CurrentVersion: "0.5.1"})
+	if err != nil {
+		t.Fatalf("Check failed: %v", err)
+	}
+	if _, ok := stable.lastCheckCtx.Deadline(); !ok {
+		t.Fatal("expected Check context to carry a default deadline")
+	}
+
+	if err := p.Download(parentCtx, rel, io.Discard, nil); err == nil {
+		t.Fatal("expected first download attempt to fail")
+	}
+	firstDeadline, ok := stable.lastDownloadCtx.Deadline()
+	if !ok {
+		t.Fatal("expected first Download context to carry a default deadline")
+	}
+	if time.Until(firstDeadline) <= updateCheckTimeout {
+		t.Fatalf("expected download deadline longer than check timeout, got %v", time.Until(firstDeadline))
+	}
+
+	// Retry with the same uncancelled parent context (mirrors Wails BuiltinWindow "Try Again").
+	if err := p.Download(parentCtx, rel, io.Discard, nil); err != nil {
+		t.Fatalf("second download attempt failed: %v", err)
+	}
+	if parentCtx.Err() != nil {
+		t.Fatalf("parent context should remain uncancelled, got %v", parentCtx.Err())
+	}
+}
+
+func TestNewUpdaterHTTPClientHasNoOverallTimeout(t *testing.T) {
+	client := newUpdaterHTTPClient()
+	if client.Timeout != 0 {
+		t.Fatalf("expected HTTPClient.Timeout == 0 so large downloads do not hit 30s limit, got %v", client.Timeout)
+	}
+	tr, ok := client.Transport.(*http.Transport)
+	if !ok || tr == nil {
+		t.Fatalf("expected *http.Transport, got %T", client.Transport)
+	}
+	if tr.ResponseHeaderTimeout != updateResponseHeaderTimeout {
+		t.Fatalf("ResponseHeaderTimeout = %v, want %v", tr.ResponseHeaderTimeout, updateResponseHeaderTimeout)
 	}
 }

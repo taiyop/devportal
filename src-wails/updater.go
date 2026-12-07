@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"runtime"
 	"strings"
@@ -21,12 +22,13 @@ import (
 var currentVersion = "0.1.0"
 
 const (
-	updateRepository        = "taiyop/devportal"
-	updateChecksumAsset     = "SHA256SUMS"
-	updateCheckStartupDelay = 8 * time.Second
-	updateCheckInterval     = 6 * time.Hour
-	updateCheckTimeout      = 45 * time.Second
-	updateInstallTimeout    = 15 * time.Minute
+	updateRepository            = "taiyop/devportal"
+	updateChecksumAsset         = "SHA256SUMS"
+	updateCheckStartupDelay     = 8 * time.Second
+	updateCheckInterval         = 6 * time.Hour
+	updateCheckTimeout          = 45 * time.Second
+	updateInstallTimeout        = 15 * time.Minute
+	updateResponseHeaderTimeout = 30 * time.Second
 )
 
 func (p *Portal) UpdateChannel() UpdateChannel {
@@ -66,14 +68,36 @@ func (p *channelAwareProvider) Name() string {
 }
 
 func (p *channelAwareProvider) Check(ctx context.Context, req updater.CheckRequest) (*updater.Release, error) {
-	return p.active().Check(ctx, req)
+	checkCtx, cancel := withDefaultTimeout(ctx, updateCheckTimeout)
+	defer cancel()
+	return p.active().Check(checkCtx, req)
 }
 
 func (p *channelAwareProvider) Download(ctx context.Context, r *updater.Release, dst io.Writer, onProgress func(written, total int64)) error {
+	dlCtx, cancel := withDefaultTimeout(ctx, updateInstallTimeout)
+	defer cancel()
 	if r != nil && r.Channel == "prerelease" {
-		return p.beta.Download(ctx, r, dst, onProgress)
+		return p.beta.Download(dlCtx, r, dst, onProgress)
 	}
-	return p.active().Download(ctx, r, dst, onProgress)
+	return p.active().Download(dlCtx, r, dst, onProgress)
+}
+
+func withDefaultTimeout(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, timeout)
+}
+
+func newUpdaterHTTPClient() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = updateResponseHeaderTimeout
+	return &http.Client{
+		Transport: transport,
+	}
 }
 
 func (p *channelAwareProvider) active() updater.Provider {
@@ -89,12 +113,14 @@ func configureUpdater(app *application.App, portal *Portal) error {
 		os.Getenv("GITHUB_TOKEN"),
 		os.Getenv("GH_TOKEN"),
 	)
+	httpClient := newUpdaterHTTPClient()
 	stable, err := github.New(github.Config{
 		Repository:    updateRepository,
 		Token:         token,
 		Prerelease:    false,
 		ChecksumAsset: updateChecksumAsset,
 		AssetMatcher:  zipFirstMatcher,
+		HTTPClient:    httpClient,
 	})
 	if err != nil {
 		return err
@@ -105,6 +131,7 @@ func configureUpdater(app *application.App, portal *Portal) error {
 		Prerelease:    true,
 		ChecksumAsset: updateChecksumAsset,
 		AssetMatcher:  zipFirstMatcher,
+		HTTPClient:    httpClient,
 	})
 	if err != nil {
 		return err
@@ -181,9 +208,11 @@ func runCheckAndInstall(app *application.App) {
 	if app == nil || app.Updater == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), updateInstallTimeout)
-	defer cancel()
-	if err := app.Updater.CheckAndInstall(ctx); err != nil {
+	// Pass an uncancelled background context because Wails' BuiltinWindow captures
+	// this ctx for follow-up user actions (e.g. "Try Again" / "Install Update")
+	// after CheckAndInstall returns. Per-request timeouts are applied inside
+	// channelAwareProvider.Check and channelAwareProvider.Download.
+	if err := app.Updater.CheckAndInstall(context.Background()); err != nil {
 		logUpdate(app, "update check failed", err)
 	}
 }
